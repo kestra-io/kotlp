@@ -48,16 +48,10 @@ LDFLAGS := -pthread
 
 all: $(BIN)
 
-# cosmocc's own apelink invocation (4.0.2) is repeated below with one addition:
-# -S injects a shim into the APE shell prologue. The stock prologue runs
-# `o=$(command -v "$0")`, which BusyBox 1.38 (Alpine 3.25) answers with nothing
-# for a file without the execute bit - and task runners copy kotlp into pods as
-# mode 644 - so the prologue fed an empty path to gzip ("gzip: invalid magic").
-# The shim makes `command -v` echo $0 for any regular file path with a slash.
-# Issue: https://github.com/kestra-io/kotlp/issues/15
-# The apelink arguments mirror cosmocc's own call: re-check them against cosmocc
-# on every toolchain upgrade (COSMOCC_VERSION). smoke_test.sh catches a lost shim.
-# (The '\'' sequences are shell quote-escapes: the value ends up in '...'.)
+# -S shim: BusyBox 1.38 `command -v` finds nothing for a non-executable file, so
+# the stock APE prologue breaks at mode 644 (kestra-io/kotlp#15). apelink args mirror
+# cosmocc's: re-check them against cosmocc on every COSMOCC_VERSION bump.
+# ('\'' is a shell quote-escape: the value ends up inside '...'.)
 APE_SHIM := case $$0 in */*) [ -f "$$0" ] && command() { printf '\''%s\n'\'' "$$0"; };; esac
 
 $(BIN): $(OBJ)

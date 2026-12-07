@@ -418,19 +418,13 @@ else
     echo "smoke_test: no curl on this platform, skipping the receiver method checks"
 fi
 
-# 19. the APE prologue must work when the file is NOT executable (task runners
-#     copy kotlp into pods as mode 644). On BusyBox 1.38 (alpine 3.25) the stock
-#     `o=$(command -v "$0")` returns nothing for such a file and gzip then dies
-#     with "invalid magic" (issue #15). The Makefile relinks with `apelink -S`
-#     to inject a shim; assert it is there, then exercise it.
+# 19. the APE must start from a non-executable (mode 644) file; BusyBox 1.38
+#     breaks the stock prologue otherwise (issue #15). Assert the shim, then use it.
 head -c 4096 "$BIN" | grep -aF 'case $0 in */*) [ -f "$0" ] && command() { printf '"'"'%s\n'"'"' "$0"; };; esac' >/dev/null || \
     fail "the APE prologue lacks the non-executable-file shim (apelink -S)"
 
-# Sanity check on the host shell. Weak on its own: dash passes even without the
-# shim. It does exercise the shim through bash 3.2 on Intel macOS only. Skipped
-# on Apple Silicon: there the prologue execs the ape-m1 loader, which finds the
-# program with access(path, X_OK), so a mode-644 file can never start, shim or
-# not (not a production case: macOS uses the local Process runner, which sets +x).
+# Host sanity check (weak: dash passes without the shim; covers bash 3.2 on Intel
+# macOS). Skipped on Apple Silicon: the ape-m1 loader needs access(X_OK).
 if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
     echo "smoke_test: Apple Silicon, skipping the mode-644 host check (ape-m1 loader requires X_OK)"
 else
@@ -439,25 +433,26 @@ else
     cp "$BIN" "$NXDIR/kotlp"
     chmod 644 "$NXDIR/kotlp"
     NXOUT="$TMP/nx.ndjson"
-    /bin/sh "$NXDIR/kotlp" -f json -- sh -c 'echo ok' >"$NXOUT" 2>/dev/null || \
-        fail "a mode-644 copy did not start via /bin/sh"
+    /bin/sh "$NXDIR/kotlp" -f json -- sh -c 'echo ok' >"$NXOUT" 2>"$TMP/nx.err" || \
+        fail "a mode-644 copy did not start via /bin/sh: $(tail -3 "$TMP/nx.err")"
     grep -q '"ok"' "$NXOUT" || fail "mode-644 copy: missing log record"
 fi
 
-# The regression test: alpine 3.24 is the control, 3.25 (BusyBox 1.38) used to
-# fail with mode 644. The binary is streamed on stdin because bind mounts are
-# not always available (e.g. snap Docker cannot mount temp dirs). Mandatory on
-# Linux CI so it cannot be skipped in silence.
+# Regression test: alpine 3.24 is the control, 3.25 failed at mode 644. Stdin
+# streaming avoids bind mounts (unavailable on snap Docker). Required on Linux CI.
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     NXDIR="$TMP/nx"
     mkdir -p "$NXDIR"
     cp "$BIN" "$NXDIR/kotlp"
     for ALPINE in 3.24 3.25; do
+        docker pull -q "alpine:$ALPINE" >/dev/null 2>&1 || fail "could not pull alpine:$ALPINE"
+    done
+    for ALPINE in 3.24 3.25; do
         for MODE in 644 755; do
-            APEOUT="$(tar c -C "$NXDIR" kotlp | docker run -i --rm "alpine:$ALPINE" sh -c \
+            APEOUT="$(tar c -C "$NXDIR" kotlp | docker run --pull=never -i --rm "alpine:$ALPINE" sh -c \
                 "mkdir /w && tar x -C /w && chmod $MODE /w/kotlp && /bin/sh /w/kotlp -f json -- /bin/sh -c 'echo ok'" 2>&1)" || true
             echo "$APEOUT" | grep -q '"ok"' || \
-                fail "APE prologue failed on alpine:$ALPINE with mode $MODE: $(echo "$APEOUT" | head -3)"
+                fail "APE prologue failed on alpine:$ALPINE with mode $MODE: $(echo "$APEOUT" | tail -3)"
         done
     done
 elif [ "${CI:-}" = true ] && [ "$(uname -s)" = Linux ]; then
