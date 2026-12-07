@@ -42,13 +42,32 @@ VERSION := $(shell git describe --tags --dirty --always 2>/dev/null || echo dev)
 CFLAGS  := -O2 -g -std=c11 -D_GNU_SOURCE -DKOTLP_VERSION=\"$(VERSION)\" -Wall -Wextra -Iinclude -pthread
 LDFLAGS := -pthread
 
+.DELETE_ON_ERROR:
+
 .PHONY: all clean distclean toolchain test test-unit check run install help
 
 all: $(BIN)
 
+# cosmocc's own apelink invocation (4.0.2) is repeated below with one addition:
+# -S injects a shim into the APE shell prologue. The stock prologue runs
+# `o=$(command -v "$0")`, which BusyBox 1.38 (Alpine 3.25) answers with nothing
+# for a file without the execute bit - and task runners copy kotlp into pods as
+# mode 644 - so the prologue fed an empty path to gzip ("gzip: invalid magic").
+# The shim makes `command -v` echo $0 for any regular file path with a slash.
+# Issue: https://github.com/kestra-io/kotlp/issues/15
+# The apelink arguments mirror cosmocc's own call: re-check them against cosmocc
+# on every toolchain upgrade (COSMOCC_VERSION). smoke_test.sh catches a lost shim.
+# (The '\'' sequences are shell quote-escapes: the value ends up in '...'.)
+APE_SHIM := case $$0 in */*) [ -f "$$0" ] && command() { printf '\''%s\n'\'' "$$0"; };; esac
+
 $(BIN): $(OBJ)
 	@mkdir -p $(dir $@)
 	$(COSMOCC) $(LDFLAGS) -o $@ $(OBJ)
+	@# Relink the x86_64 + aarch64 sidecars with the shim, then re-verify.
+	@tc="$(dir $(COSMOCC))"; \
+	"$$tc/apelink" -V -1 -l "$$tc/ape-x86_64.elf" -l "$$tc/ape-aarch64.elf" \
+		-M "$$tc/ape-m1.c" -S '$(APE_SHIM)' -o $@ $@.com.dbg $@.aarch64.elf && \
+	"$$tc/pecheck" $@
 	@echo "built $@ (APE: runs on Linux/macOS/Windows/BSD, amd64+arm64)"
 
 build/obj/%.o: src/%.c | $(TOOLCHAIN_DEP)

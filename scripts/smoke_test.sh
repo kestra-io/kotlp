@@ -418,4 +418,42 @@ else
     echo "smoke_test: no curl on this platform, skipping the receiver method checks"
 fi
 
+# 19. the APE prologue must work when the file is NOT executable (task runners
+#     copy kotlp into pods as mode 644). On BusyBox 1.38 (alpine 3.25) the stock
+#     `o=$(command -v "$0")` returns nothing for such a file and gzip then dies
+#     with "invalid magic" (issue #15). The Makefile relinks with `apelink -S`
+#     to inject a shim; assert it is there, then exercise it.
+head -c 4096 "$BIN" | grep -aF 'case $0 in */*) [ -f "$0" ] && command() { printf '"'"'%s\n'"'"' "$0"; };; esac' >/dev/null || \
+    fail "the APE prologue lacks the non-executable-file shim (apelink -S)"
+
+# Sanity check on the host shell. Weak on its own: dash passes even without the
+# shim. It does exercise the shim through bash 3.2 on macOS.
+NXDIR="$TMP/nx"
+mkdir "$NXDIR"
+cp "$BIN" "$NXDIR/kotlp"
+chmod 644 "$NXDIR/kotlp"
+NXOUT="$TMP/nx.ndjson"
+/bin/sh "$NXDIR/kotlp" -f json -- sh -c 'echo ok' >"$NXOUT" 2>/dev/null || \
+    fail "a mode-644 copy did not start via /bin/sh"
+grep -q '"ok"' "$NXOUT" || fail "mode-644 copy: missing log record"
+
+# The regression test: alpine 3.24 is the control, 3.25 (BusyBox 1.38) used to
+# fail with mode 644. The binary is streamed on stdin because bind mounts are
+# not always available (e.g. snap Docker cannot mount temp dirs). Mandatory on
+# Linux CI so it cannot be skipped in silence.
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    for ALPINE in 3.24 3.25; do
+        for MODE in 644 755; do
+            APEOUT="$(tar c -C "$NXDIR" kotlp | docker run -i --rm "alpine:$ALPINE" sh -c \
+                "mkdir /w && tar x -C /w && chmod $MODE /w/kotlp && /bin/sh /w/kotlp -f json -- /bin/sh -c 'echo ok'" 2>&1)" || true
+            echo "$APEOUT" | grep -q '"ok"' || \
+                fail "APE prologue failed on alpine:$ALPINE with mode $MODE: $(echo "$APEOUT" | head -3)"
+        done
+    done
+elif [ "${CI:-}" = true ] && [ "$(uname -s)" = Linux ]; then
+    fail "docker is required on Linux CI for the non-executable APE prologue check"
+else
+    echo "smoke_test: no usable docker, skipping the alpine non-executable APE check"
+fi
+
 echo "smoke_test: PASS"
