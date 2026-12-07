@@ -427,21 +427,31 @@ head -c 4096 "$BIN" | grep -aF 'case $0 in */*) [ -f "$0" ] && command() { print
     fail "the APE prologue lacks the non-executable-file shim (apelink -S)"
 
 # Sanity check on the host shell. Weak on its own: dash passes even without the
-# shim. It does exercise the shim through bash 3.2 on macOS.
-NXDIR="$TMP/nx"
-mkdir "$NXDIR"
-cp "$BIN" "$NXDIR/kotlp"
-chmod 644 "$NXDIR/kotlp"
-NXOUT="$TMP/nx.ndjson"
-/bin/sh "$NXDIR/kotlp" -f json -- sh -c 'echo ok' >"$NXOUT" 2>/dev/null || \
-    fail "a mode-644 copy did not start via /bin/sh"
-grep -q '"ok"' "$NXOUT" || fail "mode-644 copy: missing log record"
+# shim. It does exercise the shim through bash 3.2 on Intel macOS only. Skipped
+# on Apple Silicon: there the prologue execs the ape-m1 loader, which finds the
+# program with access(path, X_OK), so a mode-644 file can never start, shim or
+# not (not a production case: macOS uses the local Process runner, which sets +x).
+if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
+    echo "smoke_test: Apple Silicon, skipping the mode-644 host check (ape-m1 loader requires X_OK)"
+else
+    NXDIR="$TMP/nx"
+    mkdir "$NXDIR"
+    cp "$BIN" "$NXDIR/kotlp"
+    chmod 644 "$NXDIR/kotlp"
+    NXOUT="$TMP/nx.ndjson"
+    /bin/sh "$NXDIR/kotlp" -f json -- sh -c 'echo ok' >"$NXOUT" 2>/dev/null || \
+        fail "a mode-644 copy did not start via /bin/sh"
+    grep -q '"ok"' "$NXOUT" || fail "mode-644 copy: missing log record"
+fi
 
 # The regression test: alpine 3.24 is the control, 3.25 (BusyBox 1.38) used to
 # fail with mode 644. The binary is streamed on stdin because bind mounts are
 # not always available (e.g. snap Docker cannot mount temp dirs). Mandatory on
 # Linux CI so it cannot be skipped in silence.
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    NXDIR="$TMP/nx"
+    mkdir -p "$NXDIR"
+    cp "$BIN" "$NXDIR/kotlp"
     for ALPINE in 3.24 3.25; do
         for MODE in 644 755; do
             APEOUT="$(tar c -C "$NXDIR" kotlp | docker run -i --rm "alpine:$ALPINE" sh -c \
