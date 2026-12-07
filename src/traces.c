@@ -26,6 +26,7 @@ struct trace_receiver {
     int listen_fd;
     int port; /* the port actually bound (after any fallback) */
     const kotlp_config *cfg;
+    const kotlp_trace_ctx *ctx; /* the trace the captured spans are moved into */
     volatile sig_atomic_t stop;
     bool started;
 };
@@ -285,6 +286,7 @@ static void handle_conn(trace_receiver *t, int fd) {
                 sb_putc(&out, c);
             }
         }
+        if (t->ctx) otlp_rewrite_spans(&out, t->ctx);
         if (out.len > 0) otel_emit(STDOUT_FILENO, &out);
         sb_free(&out);
     } else if (header_end >= 0 && content_length != 0) {
@@ -364,7 +366,7 @@ static int bound_port(int fd) {
     return (int)ntohs(addr.sin_port);
 }
 
-trace_receiver *traces_start(const kotlp_config *cfg) {
+trace_receiver *traces_start(const kotlp_config *cfg, const kotlp_trace_ctx *ctx) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         fprintf(stderr, "kotlp: trace receiver socket() failed\n");
@@ -409,6 +411,7 @@ trace_receiver *traces_start(const kotlp_config *cfg) {
     t.listen_fd = fd;
     t.port = port;
     t.cfg = cfg;
+    t.ctx = ctx;
     t.stop = 0;
     t.started = false;
     if (pthread_create(&t.thread, NULL, receiver_main, &t) != 0) {
@@ -430,9 +433,8 @@ void traces_stop(trace_receiver *t) {
 }
 
 void traces_emit_root_span(const kotlp_config *cfg, pid_t child_pid,
-                           const char *trace_id_hex, const char *span_id_hex,
-                           uint64_t start_ns, uint64_t end_ns, int exit_code,
-                           int term_signal) {
+                           const kotlp_trace_ctx *ctx, uint64_t start_ns,
+                           uint64_t end_ns, int exit_code, int term_signal) {
     sb out;
     sb_init(&out);
     sb_puts(&out, "{\"resourceSpans\":[{");
@@ -440,9 +442,13 @@ void traces_emit_root_span(const kotlp_config *cfg, pid_t child_pid,
     sb_puts(&out, ",\"scopeSpans\":[{\"scope\":{\"name\":\"" KOTLP_SCOPE_NAME
                   "\",\"version\":\"" KOTLP_VERSION "\"},\"spans\":[{");
     sb_puts(&out, "\"traceId\":");
-    sb_json_str(&out, trace_id_hex);
+    sb_json_str(&out, ctx->trace_id);
     sb_puts(&out, ",\"spanId\":");
-    sb_json_str(&out, span_id_hex);
+    sb_json_str(&out, ctx->span_id);
+    if (ctx->parent_span_id[0]) {
+        sb_puts(&out, ",\"parentSpanId\":");
+        sb_json_str(&out, ctx->parent_span_id);
+    }
     sb_puts(&out, ",\"name\":");
     {
         sb name;

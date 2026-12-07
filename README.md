@@ -207,6 +207,20 @@ Either way the spans are emitted alongside `kotlp`'s own root span. (The receive
 expects **uncompressed** bodies — gzip payloads are not decoded — and speaks
 OTLP over HTTP only, not gRPC.)
 
+### Trace context
+
+`kotlp` continues the trace it is started in. When the environment holds a valid
+[W3C `TRACEPARENT`](https://www.w3.org/TR/trace-context/), the root span joins
+that trace as a child of the span it names, otherwise `kotlp` starts a trace.
+
+The child is handed `kotlp`'s own span as its `TRACEPARENT`, so an SDK that reads
+it roots its spans there. For one that does not, every span the receiver captures
+is moved into the trace as well, and the ones without a parent become children of
+the root span. Either way what the child exports nests under the `exec` span, and
+the spans are emitted in the same OTLP shape as before.
+
+Nothing is changed with `--no-traces`.
+
 ## Platform notes
 
 | Capability | Linux | macOS / Windows / BSD |
