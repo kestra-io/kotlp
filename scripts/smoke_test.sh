@@ -438,16 +438,19 @@ else
     grep -q '"ok"' "$NXOUT" || fail "mode-644 copy: missing log record"
 fi
 
-# Regression test: alpine 3.24 is the control, 3.25 failed at mode 644. Stdin
-# streaming avoids bind mounts (unavailable on snap Docker). Required on Linux CI.
+# Regression test: alpine 3.24 (BusyBox 1.37.0) is the control, 3.25 (BusyBox 1.38.0)
+# failed at mode 644. Pinned by digest; stdin streaming avoids bind mounts.
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     NXDIR="$TMP/nx"
     mkdir -p "$NXDIR"
     cp "$BIN" "$NXDIR/kotlp"
-    for ALPINE in 3.24 3.25; do
-        docker pull -q "alpine:$ALPINE" >/dev/null 2>&1 || fail "could not pull alpine:$ALPINE"
+    ALPINES="3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+    for ALPINE in $ALPINES; do
+        PULLERR=$(docker pull -q "alpine:$ALPINE" 2>&1 >/dev/null) || \
+            fail "could not pull alpine:$ALPINE: $PULLERR"
     done
-    for ALPINE in 3.24 3.25; do
+    for ALPINE in $ALPINES; do
         for MODE in 644 755; do
             APEOUT="$(tar c -C "$NXDIR" kotlp | docker run --pull=never -i --rm "alpine:$ALPINE" sh -c \
                 "mkdir /w && tar x -C /w && chmod $MODE /w/kotlp && /bin/sh /w/kotlp -f json -- /bin/sh -c 'echo ok'" 2>&1)" || true

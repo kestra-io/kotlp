@@ -5,6 +5,7 @@
 # FreeBSD, OpenBSD and NetBSD across amd64 and arm64.
 
 NAME            := kotlp
+# On a bump, re-check the apelink args in the $(BIN) recipe against the new cosmocc.
 COSMOCC_VERSION := 4.0.2
 COSMOCC_SHA256  := 85b8c37a406d862e656ad4ec14be9f6ce474c1b436b9615e91a55208aced3f44
 COSMOCC_DIR     := build/cosmocc
@@ -49,15 +50,17 @@ LDFLAGS := -pthread
 all: $(BIN)
 
 # -S shim: BusyBox 1.38 `command -v` finds nothing for a non-executable file, so
-# the stock APE prologue breaks at mode 644 (kestra-io/kotlp#15). apelink args mirror
-# cosmocc's: re-check them against cosmocc on every COSMOCC_VERSION bump.
-# ('\'' is a shell quote-escape: the value ends up inside '...'.)
+# the stock APE prologue breaks at mode 644 (kestra-io/kotlp#15).
 APE_SHIM := case $$0 in */*) [ -f "$$0" ] && command() { printf '\''%s\n'\'' "$$0"; };; esac
+
+ifneq ($(COSMOCC),$(abspath $(COSMOCC_DIR))/bin/cosmocc)
+APE_RELINK_WARN := @echo "warning: $(COSMOCC) is not the bundled cosmocc $(COSMOCC_VERSION); the apelink relink is only checked against it" >&2
+endif
 
 $(BIN): $(OBJ)
 	@mkdir -p $(dir $@)
 	$(COSMOCC) $(LDFLAGS) -o $@ $(OBJ)
-	@# Relink the x86_64 + aarch64 sidecars with the shim, then re-verify.
+	$(APE_RELINK_WARN)
 	@tc="$(dir $(COSMOCC))"; \
 	"$$tc/apelink" -V -1 -l "$$tc/ape-x86_64.elf" -l "$$tc/ape-aarch64.elf" \
 		-M "$$tc/ape-m1.c" -S '$(APE_SHIM)' -o $@ $@.com.dbg $@.aarch64.elf && \
