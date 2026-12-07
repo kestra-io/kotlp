@@ -57,13 +57,18 @@ ifneq ($(COSMOCC),$(abspath $(COSMOCC_DIR))/bin/cosmocc)
 APE_RELINK_WARN := @echo "warning: $(COSMOCC) is not the bundled cosmocc $(COSMOCC_VERSION); the apelink relink is only checked against it" >&2
 endif
 
+# Second prologue line (apelink keeps only the last -S, so it shares the value):
+# HOME unwritable and TMPDIR unset (non-root pod) made the loader fail with
+# "can't create //.ape-1.10.N" (kestra-io/kotlp#17). Re-check on a COSMOCC_VERSION bump.
+APE_FALLBACK := if [ -z "$${TMPDIR:-}" ] && ! [ -w "$${HOME:-.}" ]; then for d in "/tmp/kotlp-$$(id -u 2>/dev/null)" "$${0%/*}"; do case $$d in /tmp/kotlp-*) mkdir -m 700 "$$d" 2>/dev/null; { [ -O "$$d" ] && ! [ -L "$$d" ] && chmod 700 "$$d"; } || continue;; esac; f="$$d/.kotlp-probe.$$$$"; if [ -d "$$d" ] && [ -w "$$d" ] && printf '\''\#!/bin/sh\n'\'' >"$$f" 2>/dev/null && chmod 700 "$$f" && "$$f" 2>/dev/null; then rm -f "$$f"; unset TMPDIR; TMPDIR=$$d; break; fi; rm -f "$$f" 2>/dev/null; done; [ -n "$${TMPDIR:-}" ] || { echo "kotlp: cannot unpack the APE loader: \$$HOME ($${HOME:-unset}) is not writable and no writable, executable fallback was found; set TMPDIR to such a directory" >&2; exit 1; }; fi
+
 $(BIN): $(OBJ)
 	@mkdir -p $(dir $@)
 	$(COSMOCC) $(LDFLAGS) -o $@ $(OBJ)
 	$(APE_RELINK_WARN)
 	@tc="$(dir $(COSMOCC))"; \
 	"$$tc/apelink" -V -1 -l "$$tc/ape-x86_64.elf" -l "$$tc/ape-aarch64.elf" \
-		-M "$$tc/ape-m1.c" -S '$(APE_SHIM)' -o $@ $@.com.dbg $@.aarch64.elf && \
+		-M "$$tc/ape-m1.c" -S "$$(printf '%s\n%s' '$(APE_SHIM)' '$(APE_FALLBACK)')" -o $@ $@.com.dbg $@.aarch64.elf && \
 	"$$tc/pecheck" $@
 	@echo "built $@ (APE: runs on Linux/macOS/Windows/BSD, amd64+arm64)"
 

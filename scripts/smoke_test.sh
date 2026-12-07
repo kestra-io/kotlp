@@ -422,6 +422,9 @@ fi
 #     breaks the stock prologue otherwise (issue #15). Assert the shim, then use it.
 head -c 4096 "$BIN" | grep -aF 'case $0 in */*) [ -f "$0" ] && command() { printf '"'"'%s\n'"'"' "$0"; };; esac' >/dev/null || \
     fail "the APE prologue lacks the non-executable-file shim (apelink -S)"
+# 19b. loader-cache fallback when TMPDIR is unset and $HOME is unwritable (issue #17).
+head -c 4096 "$BIN" | grep -aF 'if [ -z "${TMPDIR:-}" ] && ! [ -w "${HOME:-.}" ]; then for d in' >/dev/null || \
+    fail "the APE prologue lacks the loader-cache fallback (apelink -S)"
 
 # Host sanity check (weak: dash passes without the shim; covers bash 3.2 on Intel
 # macOS). Skipped on Apple Silicon: the ape-m1 loader needs access(X_OK).
@@ -458,6 +461,50 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
                 fail "APE prologue failed on alpine:$ALPINE with mode $MODE: $(echo "$APEOUT" | tail -3)"
         done
     done
+
+    # Issue #17: run as uid 1000 with HOME=/ (a non-root pod). Root prepares the
+    # container, then kotlp runs through `docker exec -u 1000 -e HOME=/`.
+    # usage: loader_case <label> <docker run args> <root setup> <expected> <exec env args>
+    # <expected> is "ok" (child must see TMPDIR=unset), "ok-custom", or "error".
+    # The pinned 3.25 ref: a digest pull leaves no "3.25" tag for --pull=never.
+    ALPINE_LD="alpine:$(echo "$ALPINES" | grep '^3\.25@')"
+    LDERR='kotlp: cannot unpack the APE loader: $HOME (/) is not writable and no writable, executable fallback was found; set TMPDIR to such a directory'
+    loader_case() {
+        LC="kotlp-smoke-$$"
+        # shellcheck disable=SC2086
+        docker run -d --pull=never --name "$LC" $2 "$ALPINE_LD" sleep 300 >/dev/null || \
+            fail "loader case $1: cannot start the $ALPINE_LD container"
+        tar c -C "$NXDIR" kotlp | docker exec -i "$LC" sh -c \
+            "mkdir -p /w && tar x -C /w && chmod 644 /w/kotlp && chmod 755 /w; $3" || \
+            { docker rm -f "$LC" >/dev/null; fail "loader case $1: setup failed"; }
+        # shellcheck disable=SC2086
+        LDOUT="$(docker exec -u 1000 -e HOME=/ $5 "$LC" sh -c \
+            '/bin/sh /w/kotlp -f json -- /bin/sh -c "echo ok child_TMPDIR=\${TMPDIR:-unset}"; echo exit=$?' 2>&1)" || true
+        docker rm -f "$LC" >/dev/null
+        case "$4" in
+            ok)
+                echo "$LDOUT" | grep -q 'ok child_TMPDIR=unset' && echo "$LDOUT" | grep -q 'exit=0' || \
+                    fail "loader case $1: expected a clean run with TMPDIR unset in the child: $(echo "$LDOUT" | tail -3)" ;;
+            ok-custom)
+                echo "$LDOUT" | grep -q 'ok child_TMPDIR=/custom' && echo "$LDOUT" | grep -q 'exit=0' || \
+                    fail "loader case $1: the user's TMPDIR was not preserved: $(echo "$LDOUT" | tail -3)" ;;
+            error)
+                echo "$LDOUT" | grep -qF "$LDERR" && echo "$LDOUT" | grep -q 'exit=1' || \
+                    fail "loader case $1: expected the TMPDIR error and exit 1: $(echo "$LDOUT" | tail -3)" ;;
+        esac
+    }
+    loader_case A "" "" ok ""
+    loader_case C "--tmpfs /tmp:noexec,mode=1777" "" error ""
+    loader_case D "" "mkdir -m 777 /custom" ok-custom "-e TMPDIR=/custom"
+    loader_case E "" "mkdir -m 777 /tmp/kotlp-1000" error ""
+    loader_case F "" "mkdir /tmp/vic && chown 1000 /tmp/vic && ln -s /tmp/vic /tmp/kotlp-1000" error ""
+    loader_case G "" "" ok "-e TMPDIR="
+    # B needs a noexec tmpfs; skipped when the runner does not allow tmpfs mounts.
+    if docker run --rm --pull=never --tmpfs /tmp:noexec "$ALPINE_LD" true >/dev/null 2>&1; then
+        loader_case B "--tmpfs /tmp:noexec,mode=1777" "chown 1000 /w" ok ""
+    else
+        echo "smoke_test: tmpfs mounts not allowed, skipping loader case B"
+    fi
 elif [ "${CI:-}" = true ] && [ "$(uname -s)" = Linux ]; then
     fail "docker is required on Linux CI for the non-executable APE prologue check"
 else

@@ -328,6 +328,11 @@ shim to its shell prologue. Without it, BusyBox 1.38 (Alpine 3.25) cannot start
 a binary that lacks the execute bit - as when a task runner copies it into a
 pod - and fails with `gzip: invalid magic`
 ([#15](https://github.com/kestra-io/kotlp/issues/15)).
+The same prologue also falls back to a private `/tmp/kotlp-<uid>` directory (or
+kotlp's own directory) for the APE loader cache when `TMPDIR` is unset and `$HOME`
+is not writable, as for a non-root user in a container
+([#17](https://github.com/kestra-io/kotlp/issues/17)); set `TMPDIR` to a writable,
+executable directory to override it.
 
 ```sh
 make            # build build/kotlp
