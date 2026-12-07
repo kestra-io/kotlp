@@ -15,6 +15,7 @@ int main(void) {
     RUN(test_otlp_pb);
     RUN(test_metrics);
     RUN(test_traces);
+    RUN(test_trace_context);
     RUN(test_filesink);
 
     printf("\n%d checks, %d failed\n", g_checks_run, g_checks_failed);

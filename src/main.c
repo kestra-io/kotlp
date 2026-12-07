@@ -30,6 +30,17 @@ int main(int argc, char **argv) {
     kotlp_config cfg;
     if (parse_args(argc, argv, &cfg) != 0) return 2;
 
+    /* Continue the trace kotlp was started in (a TRACEPARENT from the caller), or start one. */
+    kotlp_trace_ctx trace;
+    memset(&trace, 0, sizeof(trace));
+    const char *inherited = getenv("TRACEPARENT");
+    if (!inherited || !kotlp_parse_traceparent(inherited, &trace)) {
+        memset(&trace, 0, sizeof(trace));
+        kotlp_rand_hex(trace.trace_id, 16);
+        strcpy(trace.trace_flags, "01");
+    }
+    kotlp_rand_hex(trace.span_id, 8);
+
     otel_emit_init(cfg.wrap_otel, cfg.log_dir != NULL);
     /* Open --log-dir before anything can emit: if the user asked for files and
      * we cannot create them, fail now rather than silently dropping them. */
@@ -39,7 +50,7 @@ int main(int argc, char **argv) {
     /* Start the embedded trace receiver and advertise it to the child. */
     trace_receiver *traces = NULL;
     if (cfg.enable_traces) {
-        traces = traces_start(&cfg);
+        traces = traces_start(&cfg, &trace);
         if (traces) {
             char endpoint[64];
             snprintf(endpoint, sizeof(endpoint), "http://127.0.0.1:%d",
@@ -57,14 +68,14 @@ int main(int argc, char **argv) {
             setenv("OTEL_EXPORTER_OTLP_COMPRESSION", "none", 1);
             setenv("OTEL_TRACES_EXPORTER", "otlp", 1);
         }
+
+        /* An SDK that reads TRACEPARENT nests its spans under the wrapper's. */
+        char traceparent[KOTLP_TRACEPARENT_LEN];
+        kotlp_format_traceparent(&trace, traceparent);
+        setenv("TRACEPARENT", traceparent, 1);
     }
 
     if (cfg.debug) debug_dump_env();
-
-    char trace_id[33];
-    char span_id[17];
-    kotlp_rand_hex(trace_id, 16);
-    kotlp_rand_hex(span_id, 8);
 
     uint64_t start_ns = kotlp_now_unix_nano();
 
@@ -113,8 +124,8 @@ int main(int argc, char **argv) {
 
     if (cfg.enable_metrics) metrics_emit_final(&cfg, pid, metrics, start_ns, &ru);
     if (cfg.enable_traces)
-        traces_emit_root_span(&cfg, pid, trace_id, span_id, start_ns, end_ns,
-                              exit_code, term_signal);
+        traces_emit_root_span(&cfg, pid, &trace, start_ns, end_ns, exit_code,
+                              term_signal);
 
     filesink_close();
 

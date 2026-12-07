@@ -51,6 +51,25 @@ typedef struct {
                                * overwritable before doing anything else      */
 } kotlp_config;
 
+/* ------------------------------------------------------------ trace context */
+
+/* The trace the wrapper and the spans it captures belong to. */
+typedef struct {
+    char trace_id[33];       /* 32 lowercase hex digits                         */
+    char span_id[17];        /* the wrapper's own root span                     */
+    char parent_span_id[17]; /* parent of that span from TRACEPARENT, "" if none */
+    char trace_flags[3];     /* 2 hex digits, "01" is sampled                   */
+} kotlp_trace_ctx;
+
+/* Parse a W3C traceparent ("00-<trace id>-<parent id>-<flags>") into
+ * ctx->trace_id, ctx->parent_span_id and ctx->trace_flags. Returns false and
+ * leaves ctx untouched when it is malformed or an id is all zeros. */
+bool kotlp_parse_traceparent(const char *s, kotlp_trace_ctx *ctx);
+
+/* Write the traceparent a child continues, ie. the wrapper's own span, into out. */
+#define KOTLP_TRACEPARENT_LEN 56
+void kotlp_format_traceparent(const kotlp_trace_ctx *ctx, char out[KOTLP_TRACEPARENT_LEN]);
+
 /* --------------------------------------------------------------- cli args  */
 
 /* Print the usage/help text to the given stream. */
@@ -77,6 +96,12 @@ void sb_putf(sb *s, const char *fmt, ...);
 /* append a JSON string literal (with surrounding quotes), escaping as needed */
 void sb_json_str(sb *s, const char *str);
 void sb_json_strn(sb *s, const char *str, size_t n);
+
+/* Move every span of an OTLP/JSON trace payload into ctx's trace, and give the
+ * ones without a parent the wrapper's span as parent, so what the child
+ * exported nests under it whatever its SDK did with TRACEPARENT. A payload
+ * that is not well formed is left as is. */
+void otlp_rewrite_spans(sb *json, const kotlp_trace_ctx *ctx);
 
 /* --------------------------------------------------------------- util/time */
 
@@ -373,15 +398,14 @@ typedef enum {
 kotlp_req_state kotlp_request_state(size_t buffered, long header_end,
                                     long body_start, long content_length);
 
-trace_receiver *traces_start(const kotlp_config *cfg);
+trace_receiver *traces_start(const kotlp_config *cfg, const kotlp_trace_ctx *ctx);
 /* The port actually bound (may differ from cfg->otlp_port after fallback).    */
 int traces_port(const trace_receiver *t);
 void traces_stop(trace_receiver *t);
 /* Emit the wrapper's own root span for the whole execution.                  */
 void traces_emit_root_span(const kotlp_config *cfg, pid_t child_pid,
-                           const char *trace_id_hex, const char *span_id_hex,
-                           uint64_t start_ns, uint64_t end_ns, int exit_code,
-                           int term_signal);
+                           const kotlp_trace_ctx *ctx, uint64_t start_ns,
+                           uint64_t end_ns, int exit_code, int term_signal);
 
 /* --------------------------------------------------------------- process   */
 
