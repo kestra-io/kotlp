@@ -418,4 +418,45 @@ else
     echo "smoke_test: no curl on this platform, skipping the receiver method checks"
 fi
 
+# 12. trace context: a TRACEPARENT is continued, handed to the child, and applied to the spans it exports
+if command -v curl >/dev/null 2>&1; then
+    TP_TRACE="0af7651916cd43dd8448eb211c80319c"
+    TP_PARENT="b7ad6b7169203331"
+    printf '%s' '{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","spanId":"1111111111111111","name":"from-child"}]}]}]}' >"$TMP/span.json"
+    OUT="$TMP/tp.ndjson"
+    ERR="$TMP/tp.err"
+    TRACEPARENT="00-$TP_TRACE-$TP_PARENT-01" SPAN_FILE="$TMP/span.json" "$BIN" -s smoke-tp --no-metrics -p 0 -f json -- \
+        sh -c 'echo "CHILD_TRACEPARENT=$TRACEPARENT"; curl -s -o /dev/null -X POST -H "Content-Type: application/json" --data-binary "@$SPAN_FILE" "$OTEL_EXPORTER_OTLP_ENDPOINT/v1/traces"' \
+        >"$OUT" 2>"$ERR" || fail "kotlp with a TRACEPARENT should succeed"
+
+    ROOT="$(grep '"name":"exec' "$OUT")"
+    echo "$ROOT" | grep -q "\"traceId\":\"$TP_TRACE\"" || fail "the root span should continue the TRACEPARENT trace"
+    echo "$ROOT" | grep -q "\"parentSpanId\":\"$TP_PARENT\"" || fail "the root span should be a child of the TRACEPARENT span"
+    ROOT_SPAN="$(echo "$ROOT" | grep -o '"spanId":"[0-9a-f]*"' | head -1 | cut -d'"' -f4)"
+    [ -n "$ROOT_SPAN" ] || fail "no root span id found"
+
+    grep -q "CHILD_TRACEPARENT=00-$TP_TRACE-$ROOT_SPAN-01" "$OUT" || fail "the child should get the wrapper's span as TRACEPARENT"
+
+    CHILD="$(grep '"name":"from-child"' "$OUT")"
+    echo "$CHILD" | grep -q "\"traceId\":\"$TP_TRACE\"" || fail "the exported span should be moved into the TRACEPARENT trace"
+    echo "$CHILD" | grep -q "\"parentSpanId\":\"$ROOT_SPAN\"" || fail "the exported span should be a child of the wrapper's span"
+    if echo "$CHILD" | grep -q aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; then fail "the exported span should have left its own trace"; fi
+
+    # without a TRACEPARENT the wrapper starts the trace, and still nests what the child exports under it
+    OUT="$TMP/tp2.ndjson"
+    ERR="$TMP/tp2.err"
+    env -u TRACEPARENT SPAN_FILE="$TMP/span.json" "$BIN" -s smoke-tp2 --no-metrics -p 0 -f json -- \
+        sh -c 'curl -s -o /dev/null -X POST -H "Content-Type: application/json" --data-binary "@$SPAN_FILE" "$OTEL_EXPORTER_OTLP_ENDPOINT/v1/traces"' \
+        >"$OUT" 2>"$ERR" || fail "kotlp without a TRACEPARENT should succeed"
+    ROOT="$(grep '"name":"exec' "$OUT")"
+    if echo "$ROOT" | grep -q parentSpanId; then fail "a root span without a TRACEPARENT has no parent"; fi
+    ROOT_TRACE="$(echo "$ROOT" | grep -o '"traceId":"[0-9a-f]*"' | head -1 | cut -d'"' -f4)"
+    ROOT_SPAN="$(echo "$ROOT" | grep -o '"spanId":"[0-9a-f]*"' | head -1 | cut -d'"' -f4)"
+    CHILD="$(grep '"name":"from-child"' "$OUT")"
+    echo "$CHILD" | grep -q "\"traceId\":\"$ROOT_TRACE\"" || fail "the exported span should join the wrapper's own trace"
+    echo "$CHILD" | grep -q "\"parentSpanId\":\"$ROOT_SPAN\"" || fail "the exported span should be a child of the wrapper's span"
+else
+    echo "smoke_test: no curl on this platform, skipping the trace context check"
+fi
+
 echo "smoke_test: PASS"
