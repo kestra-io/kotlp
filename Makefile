@@ -60,9 +60,11 @@ endif
 # Second prologue line (apelink keeps only the last -S, so it shares the value):
 # HOME unwritable and TMPDIR unset (non-root pod) made the loader fail with
 # "can't create //.ape-1.10.N" (kestra-io/kotlp#17). Re-check on a COSMOCC_VERSION bump.
-APE_FALLBACK := if [ -z "$${TMPDIR:-}" ] && ! [ -w "$${HOME:-.}" ]; then for d in "/tmp/kotlp-$$(id -u 2>/dev/null)" "$${0%/*}"; do case $$d in /tmp/kotlp-*) mkdir -m 700 "$$d" 2>/dev/null; { [ -O "$$d" ] && ! [ -L "$$d" ] && chmod 700 "$$d"; } || continue;; esac; f="$$d/.kotlp-probe.$$$$"; if [ -d "$$d" ] && [ -w "$$d" ] && printf '\''\#!/bin/sh\n'\'' >"$$f" 2>/dev/null && chmod 700 "$$f" && "$$f" 2>/dev/null; then rm -f "$$f"; unset TMPDIR; TMPDIR=$$d; break; fi; rm -f "$$f" 2>/dev/null; done; [ -n "$${TMPDIR:-}" ] || { echo "kotlp: cannot unpack the APE loader: \$$HOME ($${HOME:-unset}) is not writable and no writable, executable fallback was found; set TMPDIR to such a directory" >&2; exit 1; }; fi
+# Every candidate must be owned by the user: the stock prologue runs any executable
+# $$TMPDIR/.ape-1.10 it finds, so a shared dir (kotlp in /tmp) would run a planted one.
+APE_FALLBACK := if [ -z "$${TMPDIR:-}" ] && ! [ -w "$${HOME:-.}" ]; then for d in "/tmp/kotlp-$$(id -u 2>/dev/null)" "$${0%/*}"; do case $$d in /tmp/kotlp-*) mkdir -m 700 "$$d" 2>/dev/null; { [ -O "$$d" ] && ! [ -L "$$d" ] && chmod 700 "$$d"; } || continue;; *) [ -O "$$d" ] || continue;; esac; f="$$d/.kotlp-probe.$$$$"; if [ -d "$$d" ] && [ -w "$$d" ] && printf '\''\#!/bin/sh\n'\'' >"$$f" 2>/dev/null && chmod 700 "$$f" && "$$f" 2>/dev/null; then rm -f "$$f"; unset TMPDIR; TMPDIR=$$d; break; fi; rm -f "$$f" 2>/dev/null; done; [ -n "$${TMPDIR:-}" ] || { echo "kotlp: cannot unpack the APE loader: \$$HOME ($${HOME:-unset}) is not writable and no writable, executable directory of your own was found; set TMPDIR to one" >&2; exit 1; }; fi
 
-$(BIN): $(OBJ)
+$(BIN): $(OBJ) Makefile
 	@mkdir -p $(dir $@)
 	$(COSMOCC) $(LDFLAGS) -o $@ $(OBJ)
 	$(APE_RELINK_WARN)

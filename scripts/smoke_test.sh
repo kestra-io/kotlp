@@ -468,7 +468,7 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     # <expected> is "ok" (child must see TMPDIR=unset), "ok-custom", or "error".
     # The pinned 3.25 ref: a digest pull leaves no "3.25" tag for --pull=never.
     ALPINE_LD="alpine:$(echo "$ALPINES" | grep '^3\.25@')"
-    LDERR='kotlp: cannot unpack the APE loader: $HOME (/) is not writable and no writable, executable fallback was found; set TMPDIR to such a directory'
+    LDERR='kotlp: cannot unpack the APE loader: $HOME (/) is not writable and no writable, executable directory of your own was found; set TMPDIR to one'
     loader_case() {
         LC="kotlp-smoke-$$"
         # shellcheck disable=SC2086
@@ -499,6 +499,10 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     loader_case E "" "mkdir -m 777 /tmp/kotlp-1000" error ""
     loader_case F "" "mkdir /tmp/vic && chown 1000 /tmp/vic && ln -s /tmp/vic /tmp/kotlp-1000" error ""
     loader_case G "" "" ok "-e TMPDIR="
+    # H: kotlp in a shared sticky dir; uid 2000 squats /tmp/kotlp-1000 and plants a
+    # loader next to kotlp. It must be refused, never run.
+    loader_case H "" "chmod 1777 /w && mkdir /tmp/kotlp-1000 && chown 2000 /tmp/kotlp-1000 && \
+        printf '#!/bin/sh\necho PLANTED\n' >/w/.ape-1.10 && chmod 755 /w/.ape-1.10 && chown 2000 /w/.ape-1.10" error ""
     # B needs a noexec tmpfs; skipped when the runner does not allow tmpfs mounts.
     if docker run --rm --pull=never --tmpfs /tmp:noexec "$ALPINE_LD" true >/dev/null 2>&1; then
         loader_case B "--tmpfs /tmp:noexec,mode=1777" "chown 1000 /w" ok ""
