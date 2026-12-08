@@ -418,4 +418,50 @@ else
     echo "smoke_test: no curl on this platform, skipping the receiver method checks"
 fi
 
+# 19. the APE must start from a non-executable (mode 644) file; BusyBox 1.38
+#     breaks the stock prologue otherwise (issue #15). Assert the shim, then use it.
+head -c 4096 "$BIN" | grep -aF 'case $0 in */*) [ -f "$0" ] && command() { printf '"'"'%s\n'"'"' "$0"; };; esac' >/dev/null || \
+    fail "the APE prologue lacks the non-executable-file shim (apelink -S)"
+
+# Host sanity check (weak: dash passes without the shim; covers bash 3.2 on Intel
+# macOS). Skipped on Apple Silicon: the ape-m1 loader needs access(X_OK).
+if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
+    echo "smoke_test: Apple Silicon, skipping the mode-644 host check (ape-m1 loader requires X_OK)"
+else
+    NXDIR="$TMP/nx"
+    mkdir "$NXDIR"
+    cp "$BIN" "$NXDIR/kotlp"
+    chmod 644 "$NXDIR/kotlp"
+    NXOUT="$TMP/nx.ndjson"
+    /bin/sh "$NXDIR/kotlp" -f json -- sh -c 'echo ok' >"$NXOUT" 2>"$TMP/nx.err" || \
+        fail "a mode-644 copy did not start via /bin/sh: $(tail -3 "$TMP/nx.err")"
+    grep -q '"ok"' "$NXOUT" || fail "mode-644 copy: missing log record"
+fi
+
+# Regression test: alpine 3.24 (BusyBox 1.37.0) is the control, 3.25 (BusyBox 1.38.0)
+# failed at mode 644. Pinned by digest; stdin streaming avoids bind mounts.
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    NXDIR="$TMP/nx"
+    mkdir -p "$NXDIR"
+    cp "$BIN" "$NXDIR/kotlp"
+    ALPINES="3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+    for ALPINE in $ALPINES; do
+        PULLERR=$(docker pull -q "alpine:$ALPINE" 2>&1 >/dev/null) || \
+            fail "could not pull alpine:$ALPINE: $PULLERR"
+    done
+    for ALPINE in $ALPINES; do
+        for MODE in 644 755; do
+            APEOUT="$(tar c -C "$NXDIR" kotlp | docker run --pull=never -i --rm "alpine:$ALPINE" sh -c \
+                "mkdir /w && tar x -C /w && chmod $MODE /w/kotlp && /bin/sh /w/kotlp -f json -- /bin/sh -c 'echo ok'" 2>&1)" || true
+            echo "$APEOUT" | grep -q '"ok"' || \
+                fail "APE prologue failed on alpine:$ALPINE with mode $MODE: $(echo "$APEOUT" | tail -3)"
+        done
+    done
+elif [ "${CI:-}" = true ] && [ "$(uname -s)" = Linux ]; then
+    fail "docker is required on Linux CI for the non-executable APE prologue check"
+else
+    echo "smoke_test: no usable docker, skipping the alpine non-executable APE check"
+fi
+
 echo "smoke_test: PASS"

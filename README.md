@@ -323,6 +323,12 @@ retries, and the artifact is available offline once cached.
 `make` uses `cosmocc` if it is on your `PATH`; otherwise it downloads the
 Cosmopolitan toolchain into `build/cosmocc/` automatically.
 
+After linking, the Makefile relinks the APE with `apelink -S` to add a small
+shim to its shell prologue. Without it, BusyBox 1.38 (Alpine 3.25) cannot start
+a binary that lacks the execute bit - as when a task runner copies it into a
+pod - and fails with `gzip: invalid magic`
+([#15](https://github.com/kestra-io/kotlp/issues/15)).
+
 ```sh
 make            # build build/kotlp
 make test-unit  # build + run the C unit tests (build/test-unit)

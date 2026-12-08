@@ -121,6 +121,11 @@ toolchain.
 
 ## Things to be careful about
 
+- **The `$(BIN)` recipe relinks with `apelink -S`** (prologue shim for
+  non-executable files on BusyBox 1.38, #15) using cosmocc 4.0.2's own
+  arguments. Re-check them whenever `COSMOCC_VERSION` changes; a cosmocc taken
+  from `PATH` gets a build warning because the relink is only checked against
+  the bundled toolchain.
 - **Cosmopolitan quirks:** a few libc corners differ from glibc. If something
   behaves oddly, check the [Cosmopolitan docs](https://github.com/jart/cosmopolitan)
   before assuming a bug here.
