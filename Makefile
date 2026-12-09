@@ -57,12 +57,8 @@ ifneq ($(COSMOCC),$(abspath $(COSMOCC_DIR))/bin/cosmocc)
 APE_RELINK_WARN := @echo "warning: $(COSMOCC) is not the bundled cosmocc $(COSMOCC_VERSION); the apelink relink is only checked against it" >&2
 endif
 
-# Second prologue line (apelink keeps only the last -S, so it shares the value):
-# HOME unwritable and TMPDIR unset (non-root pod) made the loader fail with
-# "can't create //.ape-1.10.N" (kestra-io/kotlp#17). Re-check on a COSMOCC_VERSION bump.
-# Every candidate must be owned by the user: the stock prologue runs any executable
-# $$TMPDIR/.ape-1.10 it finds, so a shared dir (kotlp in /tmp) would run a planted one.
-APE_FALLBACK := if [ -z "$${TMPDIR:-}" ] && ! [ -w "$${HOME:-.}" ]; then for d in "/tmp/kotlp-$$(id -u 2>/dev/null)" "$${0%/*}"; do case $$d in /tmp/kotlp-*) mkdir -m 700 "$$d" 2>/dev/null; { [ -O "$$d" ] && ! [ -L "$$d" ] && chmod 700 "$$d"; } || continue;; *) [ -O "$$d" ] || continue;; esac; f="$$d/.kotlp-probe.$$$$"; if [ -d "$$d" ] && [ -w "$$d" ] && printf '\''\#!/bin/sh\n'\'' >"$$f" 2>/dev/null && chmod 700 "$$f" && "$$f" 2>/dev/null; then rm -f "$$f"; unset TMPDIR; TMPDIR=$$d; break; fi; rm -f "$$f" 2>/dev/null; done; [ -n "$${TMPDIR:-}" ] || { echo "kotlp: cannot unpack the APE loader: \$$HOME ($${HOME:-unset}) is not writable and no writable, executable directory of your own was found; set TMPDIR to one" >&2; exit 1; }; fi
+# Prologue line 2 (#17): HOME unwritable and TMPDIR unset, so cache the loader in a dir only the user can write, as the stock prologue runs any $TMPDIR/.ape-1.10.
+APE_FALLBACK := if [ -z "$${TMPDIR:-}" ] && ! [ -w "$${HOME:-.}" ]; then u=$$(id -u 2>/dev/null); mkdir -m 700 "/tmp/kotlp-$$u" 2>/dev/null; for d in "/tmp/kotlp-$$u" "$${0%/*}"; do [ -n "$$(find "$$d" -prune -type d -user "$$u" ! -perm -020 ! -perm -002 2>/dev/null)" ] || continue; f="$$d/.kotlp-probe.$$$$"; if [ -w "$$d" ] && printf '\''\#!/bin/sh\n'\'' >"$$f" 2>/dev/null && chmod 700 "$$f" && "$$f" 2>/dev/null; then rm -f "$$f"; unset TMPDIR; TMPDIR=$$d; break; fi; rm -f "$$f" 2>/dev/null; done; [ -n "$${TMPDIR:-}" ] || [ x"$$1" = x--assimilate ] || type ape >/dev/null 2>&1 || { echo "kotlp: cannot unpack the APE loader: \$$HOME ($${HOME:-unset}) is not writable and no private fallback directory was usable. Set TMPDIR to a writable, executable directory you own." >&2; exit 1; }; fi
 
 $(BIN): $(OBJ) Makefile
 	@mkdir -p $(dir $@)
