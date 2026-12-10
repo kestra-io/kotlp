@@ -418,13 +418,14 @@ else
     echo "smoke_test: no curl on this platform, skipping the receiver method checks"
 fi
 
-# 19. the APE must start from a non-executable (mode 644) file; BusyBox 1.38
-#     breaks the stock prologue otherwise (issue #15). Assert the shim, then use it.
+# 19. the APE must start from a non-executable (mode 644) file, which BusyBox 1.38 breaks otherwise (issue #15).
 head -c 4096 "$BIN" | grep -aF 'case $0 in */*) [ -f "$0" ] && command() { printf '"'"'%s\n'"'"' "$0"; };; esac' >/dev/null || \
     fail "the APE prologue lacks the non-executable-file shim (apelink -S)"
+# 19b. loader-cache fallback when TMPDIR is unset and $HOME is unwritable (issue #17).
+head -c 4096 "$BIN" | grep -aF 'find "$d" -prune -type d -user "$u" ! -perm -020 ! -perm -002' >/dev/null || \
+    fail "the APE prologue lacks the loader-cache fallback (apelink -S)"
 
-# Host sanity check (weak: dash passes without the shim; covers bash 3.2 on Intel
-# macOS). Skipped on Apple Silicon: the ape-m1 loader needs access(X_OK).
+# Weak host check (dash passes without the shim, bash 3.2 on Intel macOS does not), skipped on Apple Silicon where ape-m1 needs X_OK.
 if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
     echo "smoke_test: Apple Silicon, skipping the mode-644 host check (ape-m1 loader requires X_OK)"
 else
@@ -438,8 +439,7 @@ else
     grep -q '"ok"' "$NXOUT" || fail "mode-644 copy: missing log record"
 fi
 
-# Regression test: alpine 3.24 (BusyBox 1.37.0) is the control, 3.25 (BusyBox 1.38.0)
-# failed at mode 644. Pinned by digest; stdin streaming avoids bind mounts.
+# Regression test: alpine 3.24 (BusyBox 1.37.0) is the control and 3.25 (BusyBox 1.38.0) failed at mode 644.
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     NXDIR="$TMP/nx"
     mkdir -p "$NXDIR"
@@ -458,6 +458,62 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
                 fail "APE prologue failed on alpine:$ALPINE with mode $MODE: $(echo "$APEOUT" | tail -3)"
         done
     done
+
+    # Issue #17: root sets up the container, kotlp runs as uid 1000 with HOME=/ (a non-root pod).
+    # usage: loader_case <label> <docker run args> <root setup> <expected: ok | ok-custom | ape | error> <exec env args>
+    # The digest-pinned 3.25 ref, since a digest pull leaves no "3.25" tag for --pull=never.
+    ALPINE_LD="alpine:$(echo "$ALPINES" | grep '^3\.25@')"
+    LDERR='kotlp: cannot unpack the APE loader: $HOME (/) is not writable and no private fallback directory was usable. Set TMPDIR to a writable, executable directory you own.'
+    loader_case() {
+        LC="kotlp-smoke-$$"
+        # shellcheck disable=SC2086
+        docker run -d --pull=never --name "$LC" $2 "$ALPINE_LD" sleep 300 >/dev/null || \
+            fail "loader case $1: cannot start the $ALPINE_LD container"
+        tar c -C "$NXDIR" kotlp | docker exec -i "$LC" sh -c \
+            "mkdir -p /w && tar x -C /w && chmod 644 /w/kotlp && chmod 755 /w; $3" || \
+            { docker rm -f "$LC" >/dev/null; fail "loader case $1: setup failed"; }
+        # shellcheck disable=SC2086
+        LDOUT="$(docker exec -u 1000 -e HOME=/ $5 "$LC" sh -c \
+            '/bin/sh /w/kotlp -f json -- /bin/sh -c "echo ok child_TMPDIR=\${TMPDIR:-unset}"; echo exit=$?' 2>&1)" || true
+        docker rm -f "$LC" >/dev/null
+        case "$4" in
+            ok)
+                echo "$LDOUT" | grep -q 'ok child_TMPDIR=unset' && echo "$LDOUT" | grep -q 'exit=0' || \
+                    fail "loader case $1: expected a clean run with TMPDIR unset in the child: $(echo "$LDOUT" | tail -3)" ;;
+            ok-custom)
+                echo "$LDOUT" | grep -q 'ok child_TMPDIR=/custom' && echo "$LDOUT" | grep -q 'exit=0' || \
+                    fail "loader case $1: the user's TMPDIR was not preserved: $(echo "$LDOUT" | tail -3)" ;;
+            ape)
+                echo "$LDOUT" | grep -q 'APE_ON_PATH' || \
+                    fail "loader case $1: expected the hand-over to ape on PATH: $(echo "$LDOUT" | tail -3)" ;;
+            error)
+                echo "$LDOUT" | grep -qF "$LDERR" && echo "$LDOUT" | grep -q 'exit=1' || \
+                    fail "loader case $1: expected the TMPDIR error and exit 1: $(echo "$LDOUT" | tail -3)" ;;
+        esac
+    }
+    loader_case A "" "" ok ""
+    loader_case C "--tmpfs /tmp:noexec,mode=1777" "" error ""
+    loader_case D "" "mkdir -m 777 /custom" ok-custom "-e TMPDIR=/custom"
+    loader_case E "" "mkdir -m 777 /tmp/kotlp-1000" error ""
+    loader_case F "" "mkdir /tmp/vic && chown 1000 /tmp/vic && ln -s /tmp/vic /tmp/kotlp-1000" error ""
+    loader_case G "" "" ok "-e TMPDIR="
+    # H: uid 2000 squats /tmp/kotlp-1000 and plants a loader next to kotlp in a root-owned sticky dir, which must be refused.
+    loader_case H "" "chmod 1777 /w && mkdir /tmp/kotlp-1000 && chown 2000 /tmp/kotlp-1000 && \
+        printf '#!/bin/sh\necho PLANTED\n' >/w/.ape-1.10 && chmod 755 /w/.ape-1.10 && chown 2000 /w/.ape-1.10" error ""
+    # I: same as H, but kotlp's dir is owned by uid 1000, so only the write-permission check refuses it.
+    loader_case I "" "chown 1000 /w && chmod 1777 /w && mkdir /tmp/kotlp-1000 && chown 2000 /tmp/kotlp-1000 && \
+        printf '#!/bin/sh\necho PLANTED\n' >/w/.ape-1.10 && chmod 755 /w/.ape-1.10 && chown 2000 /w/.ape-1.10" error ""
+    # J: a pre-existing /tmp/kotlp-1000 owned by uid 1000 but left group-writable is refused, not chmod-ed back.
+    loader_case J "" "mkdir -m 770 /tmp/kotlp-1000 && chown 1000 /tmp/kotlp-1000" error ""
+    # K: no fallback dir is usable, but an `ape` on PATH needs no loader cache, so the prologue must hand over to it.
+    loader_case K "" "mkdir /tmp/kotlp-1000 && chown 2000 /tmp/kotlp-1000 && \
+        printf '#!/bin/sh\necho APE_ON_PATH\n' >/usr/local/bin/ape && chmod 755 /usr/local/bin/ape" ape ""
+    # B needs a noexec tmpfs, so it is skipped when the runner does not allow tmpfs mounts.
+    if docker run --rm --pull=never --tmpfs /tmp:noexec "$ALPINE_LD" true >/dev/null 2>&1; then
+        loader_case B "--tmpfs /tmp:noexec,mode=1777" "chown 1000 /w" ok ""
+    else
+        echo "smoke_test: tmpfs mounts not allowed, skipping loader case B"
+    fi
 elif [ "${CI:-}" = true ] && [ "$(uname -s)" = Linux ]; then
     fail "docker is required on Linux CI for the non-executable APE prologue check"
 else

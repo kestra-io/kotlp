@@ -57,13 +57,16 @@ ifneq ($(COSMOCC),$(abspath $(COSMOCC_DIR))/bin/cosmocc)
 APE_RELINK_WARN := @echo "warning: $(COSMOCC) is not the bundled cosmocc $(COSMOCC_VERSION); the apelink relink is only checked against it" >&2
 endif
 
-$(BIN): $(OBJ)
+# Prologue line 2 (#17): HOME unwritable and TMPDIR unset, so cache the loader in a dir only the user can write, as the stock prologue runs any $TMPDIR/.ape-1.10.
+APE_FALLBACK := if [ -z "$${TMPDIR:-}" ] && ! [ -w "$${HOME:-.}" ]; then u=$$(id -u 2>/dev/null); mkdir -m 700 "/tmp/kotlp-$$u" 2>/dev/null; for d in "/tmp/kotlp-$$u" "$${0%/*}"; do [ -n "$$(find "$$d" -prune -type d -user "$$u" ! -perm -020 ! -perm -002 2>/dev/null)" ] || continue; f="$$d/.kotlp-probe.$$$$"; if [ -w "$$d" ] && printf '\''\#!/bin/sh\n'\'' >"$$f" 2>/dev/null && chmod 700 "$$f" && "$$f" 2>/dev/null; then rm -f "$$f"; unset TMPDIR; TMPDIR=$$d; break; fi; rm -f "$$f" 2>/dev/null; done; [ -n "$${TMPDIR:-}" ] || [ x"$$1" = x--assimilate ] || type ape >/dev/null 2>&1 || { echo "kotlp: cannot unpack the APE loader: \$$HOME ($${HOME:-unset}) is not writable and no private fallback directory was usable. Set TMPDIR to a writable, executable directory you own." >&2; exit 1; }; fi
+
+$(BIN): $(OBJ) Makefile
 	@mkdir -p $(dir $@)
 	$(COSMOCC) $(LDFLAGS) -o $@ $(OBJ)
 	$(APE_RELINK_WARN)
 	@tc="$(dir $(COSMOCC))"; \
 	"$$tc/apelink" -V -1 -l "$$tc/ape-x86_64.elf" -l "$$tc/ape-aarch64.elf" \
-		-M "$$tc/ape-m1.c" -S '$(APE_SHIM)' -o $@ $@.com.dbg $@.aarch64.elf && \
+		-M "$$tc/ape-m1.c" -S "$$(printf '%s\n%s' '$(APE_SHIM)' '$(APE_FALLBACK)')" -o $@ $@.com.dbg $@.aarch64.elf && \
 	"$$tc/pecheck" $@
 	@echo "built $@ (APE: runs on Linux/macOS/Windows/BSD, amd64+arm64)"
 
